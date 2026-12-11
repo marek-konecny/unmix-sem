@@ -10,18 +10,27 @@ from typing import Dict, Optional, Any
 # add src/ to sys.path
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
+import ablation_config
 from ablation_config import (
-    STATE_FILE, ABLATION_ROOT, RUNS_DIR,
     generate_all_configs, get_all_fold_keys, get_fold_specimens,
 )
 
-LOCK_FILE = os.path.join(os.path.dirname(STATE_FILE), ".ablation_state.lock")
+
+def _state_file() -> str:
+    return ablation_config.STATE_FILE
+
+
+def _other_regime_state_file(state_file: str) -> str:
+    """Toggle the '_poisson' suffix to get the state file of the other regime."""
+    if state_file.endswith("_poisson.json"):
+        return state_file[: -len("_poisson.json")] + ".json"
+    return state_file[: -len(".json")] + "_poisson.json"
 
 
 def resolve_state_path(path: Optional[str]) -> Optional[str]:
     """Resolve a path from the state file. If relative, resolve relative to the directory of STATE_FILE."""
     if path is not None and not os.path.isabs(path):
-        return os.path.normpath(os.path.join(os.path.dirname(STATE_FILE), path))
+        return os.path.normpath(os.path.join(os.path.dirname(_state_file()), path))
     return path
 
 
@@ -31,25 +40,26 @@ def resolve_state_path(path: Optional[str]) -> Optional[str]:
 class StateLock:
     """Exclusive lock via atomic file creation."""
     def __init__(self, timeout: float = 30.0):
-        os.makedirs(os.path.dirname(LOCK_FILE), exist_ok=True)
+        self._lock_file = os.path.join(os.path.dirname(_state_file()), ".ablation_state.lock")
+        os.makedirs(os.path.dirname(self._lock_file), exist_ok=True)
         self._timeout = timeout
 
     def __enter__(self):
         deadline = time.time() + self._timeout
         while True:
             try:
-                fd = os.open(LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                fd = os.open(self._lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 os.close(fd)
                 break
             except FileExistsError:
                 # stale lock? check age and break if too old.
                 try:
-                    age = time.time() - os.path.getmtime(LOCK_FILE)
+                    age = time.time() - os.path.getmtime(self._lock_file)
                 except OSError:
                     age = 0
                 if age > 300:  # stale threshold
                     try:
-                        os.remove(LOCK_FILE)
+                        os.remove(self._lock_file)
                         print(f"[StateLock] Removed stale lock (age={age:.0f}s)")
                     except OSError:
                         pass
@@ -60,7 +70,7 @@ class StateLock:
 
     def __exit__(self, *_):
         try:
-            os.remove(LOCK_FILE)
+            os.remove(self._lock_file)
         except OSError:
             pass
 
@@ -83,12 +93,13 @@ def _run_id(config_id: str, fold_key: str) -> str:
 
 
 def init_state(force: bool = False) -> Dict[str, Any]:
-    """Create the state file if it doesn't exist (or if *force* is True)."""
-    if os.path.exists(STATE_FILE) and not force:
+    """Initialise the current regime, reusing completed training from the other."""
+    state_file = _state_file()
+    if os.path.exists(state_file) and not force:
         return load_state()
 
-    os.makedirs(ABLATION_ROOT, exist_ok=True)
-    os.makedirs(RUNS_DIR, exist_ok=True)
+    os.makedirs(ablation_config.ABLATION_ROOT, exist_ok=True)
+    os.makedirs(ablation_config.RUNS_DIR, exist_ok=True)
 
     configs = generate_all_configs()
     fold_keys = get_all_fold_keys()
@@ -108,6 +119,18 @@ def init_state(force: bool = False) -> Dict[str, Any]:
                 "eval_finetune":   {"status": PENDING, "results_csv": None, "started_at": None, "finished_at": None},
             }
 
+    other_state_file = _other_regime_state_file(state_file)
+    if os.path.exists(other_state_file):
+        with open(other_state_file, "r") as f:
+            other_runs = json.load(f).get("runs", {})
+        for rid, run in runs.items():
+            o = other_runs.get(rid)
+            if o is None:
+                continue
+            for ph in (PH_PRETRAIN, PH_FINETUNE):
+                if o[ph]["status"] == COMPLETED:
+                    run[ph] = dict(o[ph])
+
     state = {
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "total_runs": len(runs),
@@ -119,20 +142,22 @@ def init_state(force: bool = False) -> Dict[str, Any]:
 
 def load_state() -> Dict[str, Any]:
     """Load the state file, initialising if necessary."""
-    if not os.path.exists(STATE_FILE):
+    state_file = _state_file()
+    if not os.path.exists(state_file):
         return init_state()
-    with open(STATE_FILE, "r") as f:
+    with open(state_file, "r") as f:
         return json.load(f)
 
 
 def save_state(state: Dict[str, Any]) -> None:
     """Atomically write the state file (write-then-rename)."""
-    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(STATE_FILE), suffix=".tmp")
+    state_file = _state_file()
+    os.makedirs(os.path.dirname(state_file), exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(state_file), suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(state, f, indent=2)
-        os.replace(tmp_path, STATE_FILE)
+        os.replace(tmp_path, state_file)
     except Exception:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
@@ -226,12 +251,41 @@ def print_progress(state: Dict) -> None:
     print()
 
 
+# __ stale task recovery ___________________________________________________
+
+STALE_HOURS = {
+    PH_PRETRAIN: 50.0,
+    PH_FINETUNE: 50.0,
+    PH_EVAL_PRETRAIN: 6.0,
+    PH_EVAL_FINETUNE: 6.0,
+}
+
+
+def _reset_stale(state: Dict, phase: str) -> None:
+    cutoff = time.time() - STALE_HOURS[phase] * 3600
+    changed = False
+    for run in state["runs"].values():
+        ph = run[phase]
+        if ph["status"] != IN_PROGRESS or ph["started_at"] is None:
+            continue
+        t = time.mktime(time.strptime(ph["started_at"], "%Y-%m-%dT%H:%M:%S"))
+        if t < cutoff:
+            print(f"[state] {run['config_id']} | {run['fold_key']} | {phase}: "
+                  f"stale in_progress since {ph['started_at']}, resetting to pending")
+            ph["status"] = PENDING
+            ph["started_at"] = None
+            changed = True
+    if changed:
+        save_state(state)
+
+
 # __ atomic claim functions _______________________________________________
 
 def claim_next_pretrain() -> Optional[Dict]:
     """Atomically find and claim the next pending pretrain task."""
     with StateLock():
         state = load_state()
+        _reset_stale(state, PH_PRETRAIN)
         task = get_next_pending_pretrain(state)
         if task is None:
             return None
@@ -244,6 +298,8 @@ def claim_next_finetune() -> Optional[Dict]:
     """Atomically find and claim the next pending finetune task."""
     with StateLock():
         state = load_state()
+        _reset_stale(state, PH_PRETRAIN)
+        _reset_stale(state, PH_FINETUNE)
         task = get_next_pending_finetune(state)
         if task is None:
             return None
@@ -256,6 +312,8 @@ def claim_next_eval() -> Optional[Dict]:
     """Atomically find and claim the next pending eval task."""
     with StateLock():
         state = load_state()
+        _reset_stale(state, PH_EVAL_PRETRAIN)
+        _reset_stale(state, PH_EVAL_FINETUNE)
         task = get_next_pending_eval(state)
         if task is None:
             return None

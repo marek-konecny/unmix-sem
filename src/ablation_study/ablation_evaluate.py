@@ -25,11 +25,12 @@ from skimage.metrics import structural_similarity as ssim
 from _1_constants import TIFF_MAX_INTENSITY_VALUE, PYTORCH_DEVICE
 from _4_model_architecture import UnMixSemModel
 from tools.utils import inference_from_latents
-from ablation_config import REGISTRATION_SHIFTS_CSV, eval_dir
+from ablation_config import REGISTRATION_SHIFTS_CSV, eval_dir, set_noise_model
 from ablation_state import (
     init_state, load_state, print_progress,
     claim_next_eval, mark_eval_completed,
-    PH_EVAL_PRETRAIN, resolve_state_path,
+    PH_EVAL_PRETRAIN, PH_PRETRAIN, PH_FINETUNE, COMPLETED,
+    resolve_state_path,
 )
 from ablation_data_prep import ensure_evaluation_data
 
@@ -249,15 +250,19 @@ def main():
                         help="Root of the experimental dataset (unmix_sem_dataset/)")
     parser.add_argument('--time_limit_hours', type=float, default=11.5,
                         help="Soft time limit in hours")
+    parser.add_argument('--noise_model', type=str, default="empirical", choices=["empirical", "poisson"],
+                        help="Evaluation noise model: 'empirical' = per-detector fitted polynomials (default, writes into runs/); 'poisson' = plain sqrt(I) variance (writes into runs_poisson/)")
     args = parser.parse_args()
+
+    set_noise_model(args.noise_model)
 
     print(f"pytorch device: {PYTORCH_DEVICE}")
     start_time = time.time()
     time_limit_s = args.time_limit_hours * 3600
 
     # ensure evaluation data artefacts exist
-    print("[orchestrator] Ensuring evaluation data artefacts…")
-    pgt_root = ensure_evaluation_data(args.data_root, REGISTRATION_SHIFTS_CSV)
+    print(f"[orchestrator] Ensuring evaluation data artefacts (noise model: {args.noise_model})…")
+    pgt_root = ensure_evaluation_data(args.data_root, REGISTRATION_SHIFTS_CSV, noise_model=args.noise_model)
 
     # load / init state
     state = init_state()
@@ -271,8 +276,13 @@ def main():
 
         task = claim_next_eval()
         if task is None:
-            print("[orchestrator] All evaluation tasks are complete!")
             state = load_state()
+            if any(run[PH_PRETRAIN]["status"] == COMPLETED or run[PH_FINETUNE]["status"] == COMPLETED
+                   for run in state["runs"].values()):
+                print("[orchestrator] All evaluation tasks are complete!")
+            else:
+                print("[orchestrator] No evaluation tasks claimable: no training runs completed "
+                      "in this state. Run ablation_train.py first.")
             print_progress(state)
             break
 

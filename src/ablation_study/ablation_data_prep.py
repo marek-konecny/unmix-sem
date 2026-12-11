@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 from ablation_config import (
     DATA_CACHE_DIR, PGT_DIR, NOISE_COEFFS_JSON,
     SPHERICAL_PARTICLES_CSV, REGISTRATION_SHIFTS_CSV,
-    DETECTION_SPECIMEN,
+    SPHERES_DETECTION_SPECIMEN,
 )
 from _1_constants import TIFF_MAX_INTENSITY_VALUE
 from _2_data_loading_helpers import (
@@ -48,9 +48,9 @@ def ensure_spherical_particles_csv(data_root: str, force: bool = False) -> str:
     import cv2
 
     triplets = parse_data_structure(data_root)
-    triplets = [t for t in triplets if DETECTION_SPECIMEN in t['specimen_dir']]
+    triplets = [t for t in triplets if SPHERES_DETECTION_SPECIMEN in t['specimen_dir']]
     if not triplets:
-        raise ValueError(f"No triplets found for specimen '{DETECTION_SPECIMEN}'")
+        raise ValueError(f"No triplets found for specimen '{SPHERES_DETECTION_SPECIMEN}'")
 
     cellpose_model = cellpose_models.CellposeModel(gpu=True)
 
@@ -190,7 +190,7 @@ def ensure_pgt(data_root: str, reg_csv: str, force: bool = False) -> str:
     # group by sample_group_ID, skip detection specimen
     samples = {}
     for t in all_triplets:
-        if DETECTION_SPECIMEN in t['specimen_dir']:
+        if SPHERES_DETECTION_SPECIMEN in t['specimen_dir']:
             continue
         sid = t.get('sample_group_ID')
         if sid is not None:
@@ -353,8 +353,10 @@ def ensure_noise_model(data_root: str, reg_csv: str, pgt_dir: str, force: bool =
 
 # __ 5. Noise injection ___________________________________________________
 
-def ensure_noise_injection(pgt_dir: str, noise_coeffs_json: str, force: bool = False) -> None:
-    """Inject noise into PGT samples at multiple sigma levels and realizations."""
+def ensure_noise_injection(pgt_dir: str, noise_coeffs_json: str = None, force: bool = False) -> None:
+    """Inject noise into PGT samples at multiple sigma levels and realizations.
+    noise_coeffs_json=None -> plain Poisson model (local_sigma = sigma * sqrt(I))
+    """
     # check if any noisy dirs exist
     existing_noisy = glob.glob(os.path.join(pgt_dir, "*", "noisy_sigma*"))
     if existing_noisy and not force:
@@ -370,7 +372,7 @@ def ensure_noise_injection(pgt_dir: str, noise_coeffs_json: str, force: bool = F
 
     noise_coeffs = None
     global_max_base_sigma = 1.0
-    if os.path.exists(noise_coeffs_json):
+    if noise_coeffs_json is not None and os.path.exists(noise_coeffs_json):
         with open(noise_coeffs_json, "r") as f:
             noise_coeffs = json.load(f)
         x_eval = np.linspace(0, 1.0, 1000)
@@ -423,9 +425,24 @@ def ensure_training_data(data_root: str) -> tuple:
     return particles_csv, reg_csv
 
 
-def ensure_evaluation_data(data_root: str, reg_csv: str) -> str:
+def ensure_evaluation_data(data_root: str, reg_csv: str, noise_model: str = "empirical") -> str:
     """Ensure PGT, noise model, and noise-injected samples exist. Returns PGT dir."""
     pgt_dir = ensure_pgt(data_root, reg_csv)
+    if noise_model == "poisson":
+        # separate pgt dir for poisson noise model
+        poisson_pgt_dir = os.path.join(os.path.dirname(pgt_dir) + "_poisson", "pseudo_ground_truth")
+        os.makedirs(poisson_pgt_dir, exist_ok=True)
+        for sample in os.listdir(pgt_dir):
+            src = os.path.join(pgt_dir, sample, "clean")
+            if not os.path.isdir(src):
+                continue
+            dst_sample = os.path.join(poisson_pgt_dir, sample)
+            dst_clean = os.path.join(dst_sample, "clean")
+            if not os.path.exists(dst_clean):
+                os.makedirs(dst_sample, exist_ok=True)
+                os.symlink(os.path.abspath(src), dst_clean)
+        ensure_noise_injection(poisson_pgt_dir, noise_coeffs_json=None)
+        return poisson_pgt_dir
     noise_json = ensure_noise_model(data_root, reg_csv, pgt_dir)
     ensure_noise_injection(pgt_dir, noise_json)
     return pgt_dir

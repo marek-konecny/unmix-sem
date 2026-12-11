@@ -17,6 +17,7 @@ SINGULARITY_IMAGE="/cvmfs/singularity.metacentrum.cz/NGC/PyTorch:25.02-py3.SIF"
 PROJECT_ROOT="$PBS_O_WORKDIR"
 ABLATION_DIR="$PROJECT_ROOT/src/ablation_study"
 DATA_ROOT="$PROJECT_ROOT/unmix_sem_dataset"
+NOISE_MODEL="${NOISE_MODEL:-empirical}"
 
 cd "$ABLATION_DIR"
 
@@ -25,4 +26,4 @@ singularity exec --nv \
     -B /storage \
     -B "$PROJECT_ROOT:$PROJECT_ROOT" \
     "$SINGULARITY_IMAGE" \
-    bash -c 'cd "$0" && pip install --quiet tifffile 2>/dev/null; python ablation_evaluate.py --data_root "$1" --time_limit_hours 11.5' "$ABLATION_DIR" "$DATA_ROOT"
+    bash -c 'cd "$0" && pip install --quiet tifffile 2>/dev/null; python ablation_evaluate.py --data_root "$1" --time_limit_hours 11.5 --noise_model "$2"' "$ABLATION_DIR" "$DATA_ROOT" "$NOISE_MODEL"

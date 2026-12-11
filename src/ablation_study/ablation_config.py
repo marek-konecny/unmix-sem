@@ -22,7 +22,7 @@ PGT_DIR = os.path.join(PGT_CACHE_DIR, "pseudo_ground_truth")
 NOISE_COEFFS_JSON = os.path.join(PGT_DIR, "noise_model_coefficients.json")
 
 # specimen used for spherical-particle detection (never in evaluation folds)
-DETECTION_SPECIMEN = "SiAl1"
+SPHERES_DETECTION_SPECIMEN = "SiAl1"
 
 # __ Ablation grid ________________________________________________________
 ENCODER_LAYERS = [1, 2, 4, 8]
@@ -91,6 +91,19 @@ def generate_all_configs() -> List[Dict[str, Any]]:
             })
 
     return configs
+
+
+# default noise-model variant for evaluation inputs: "empirical" (per-detector fitted polynomials) or "poisson" (sqrt(I) variance)
+NOISE_MODEL = "empirical"
+def set_noise_model(variant: str) -> None:
+    """Set the evaluation noise-model variant.  The noise model only affects evaluation (noisy PGT inputs and where results are written)."""
+    global NOISE_MODEL, RUNS_DIR, STATE_FILE
+    if variant not in ("empirical", "poisson"):
+        raise ValueError(f"Unknown noise model variant: {variant!r}")
+    NOISE_MODEL = variant
+    suffix = "_poisson" if variant == "poisson" else ""
+    RUNS_DIR = os.path.join(ABLATION_ROOT, f"runs{suffix}")
+    STATE_FILE = os.path.join(ABLATION_ROOT, f"ablation_state{suffix}.json")
 
 
 def get_fold_specimens(fold_key: str) -> List[str]:

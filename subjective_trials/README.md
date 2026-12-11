@@ -38,16 +38,16 @@ Web app for running subjective A/B evaluation trials of image manipulation metho
 
    This starts four services:
 
-   | Service     | Purpose                              |
-   |-------------|--------------------------------------|
-   | `caddy`     | Reverse proxy / HTTPS termination    |
-   | `trials-app-db`  | MariaDB 10.11 database (auto-initialized from [src/database_init.sql](subjective_trials_web_app/src/database_init.sql) on first start) |
-   | `trials-app`| PHP 8.2 Apache app serving the trial UI |
-   | `adminer`   | DB admin UI (port `ADMINER_PORT`, default 8080) |
+   | Service         | Purpose                              |
+   |-----------------|--------------------------------------|
+   | `caddy`         | Reverse proxy / HTTPS termination    |
+   | `trials-app-db` | MariaDB database (auto-initialized from [src/database_init.sql](subjective_trials_web_app/src/database_init.sql) on first start) |
+   | `trials-app`    | PHP Apache app serving the trial UI |
+   | `adminer`       | DB admin UI (port `ADMINER_PORT`, default 8080) |
 
 4. **Seed user access keys:**
 
-   The app requires participants to authenticate with an access key, can be used to differentiate participants in the database. Keys must be seeded manually into the `api_keys` table, e.g. via Adminer: `INSERT INTO api_keys (key_value, note, mobile_allowed) VALUES ('some-key', 'participant label', 0);`. Optional per-key fields: `forced_variant` (1 or 2 to override the random A/B variant assignment) and `mobile_allowed`.
+   The app requires participants to authenticate with an access key. The keys can be used to differentiate participants in the database. Keys must be seeded manually into the `api_keys` table, e.g. via Adminer: `INSERT INTO api_keys (key_value, note, mobile_allowed) VALUES ('some-key', 'participant label', 0);`. Optional per-key fields: `forced_variant` (1 or 2 to override the random A/B variant assignment) and `mobile_allowed`.
 
    Adminer is available at `http://localhost:8080` for inspecting the database (server: `trials-app-db`, credentials from `.env`).
 

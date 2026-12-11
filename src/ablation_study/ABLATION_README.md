@@ -62,6 +62,16 @@ qsub src/ablation_study/submit_ablation_evaluate.sh
 Each job evaluates as many completed training runs as fit within the 12-hour
 walltime. Re-submitting continues with the remaining tasks.
 
+The noise model only affects evaluation (the noisy PGT inputs).
+To run the Poisson control (plain sqrt(I) variance instead of the
+default per-detector fitted polynomials), use `NOISE_MODEL=poisson`:
+
+```bash
+qsub -v NOISE_MODEL=poisson src/ablation_study/submit_ablation_evaluate.sh
+```
+
+Results are written to `runs/` or `runs_poisson/`.
+
 ### 4. Progress monitoring
 
 The state file at `src/ablation_study/ablation_results/ablation_state.json` tracks
